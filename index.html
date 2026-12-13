@@ -348,7 +348,7 @@ filter:drop-shadow(0 8px 10px rgba(16,24,40,.15)) drop-shadow(0 1px 1px rgba(16,
 "use strict";
 /* ================= 데이터 (카드사 공식 페이지 2026-09-25 조사, 리버 확인) ================= */
 const DATA={
-ver:"261214-v3.5",
+ver:"261214-v3.6",
 cards:[
  {id:"sh",name:"신한 The BEST-F",short:"신한",color:"var(--c-sh)",pay:"The BEST-F 스카이패스",th:[300000],unlock:13900,
   unlockNote:"스벅 3,900 + 백화점·마트 5% 한도 1만",hal:"count",pay_day:15},
@@ -643,8 +643,9 @@ function findMerch(q){q=q.trim().toLowerCase().replace(/\s+/g,"");if(!q)return [
 /* ================= 상태 ================= */
 const LS="cardapp.v1";
 let S={tx:[],ov:{},used:{},man:[],rec:null,preset:[],set:{fuelPrice:1700,mileWon:15,unlock:{}},prevOk:{},syncAt:null,file:null};
-function load(){try{const j=JSON.parse(localStorage.getItem(LS)||"null");if(j)S=Object.assign(S,j);}catch(e){}if(!S.rec)S.rec=JSON.parse(JSON.stringify(DATA.rec));}
-function save(){IDX=null;MS.clear();LOD.clear();try{localStorage.setItem(LS,JSON.stringify(S));}catch(e){toast("저장 실패: "+e.message);}}
+function load(){try{const j=JSON.parse(localStorage.getItem(LS)||"null");if(j)S=Object.assign(S,j);}catch(e){}if(!S.rec)S.rec=JSON.parse(JSON.stringify(DATA.rec));migrate();}
+function migrate(){for(const r of (S.rec||[]))if(r.k==="네이버페이_구글"&&r.l==="구글 (네이버페이)")r.l="도미노 앱 구독 (구글)";}
+function save(){IDX=null;MS.clear();LOD.clear();SHD.clear();try{localStorage.setItem(LS,JSON.stringify(S));}catch(e){toast("저장 실패: "+e.message);}}
 load();
 
 /* ================= 유틸 ================= */
@@ -739,7 +740,7 @@ function pairCancels(list){
 let IDX=null;const MS=new Map();
 function rebuild(){const L=pairCancels(S.tx.concat(S.man));const bm=new Map();
   const cm=new Map();for(const t of L){const m=t.d.slice(0,7);if(t.cx){let c=cm.get(m);if(!c)cm.set(m,c=[]);c.push(t);continue;}let a=bm.get(m);if(!a)bm.set(m,a=[]);a.push(t);}
-  IDX={all:L,bm,cm};MS.clear();LOD.clear();}
+  IDX={all:L,bm,cm};MS.clear();LOD.clear();SHD.clear();}
 function monthTx(m){if(!IDX)rebuild();return IDX.bm.get(m)||[];}
 function cxTx(m){if(!IDX)rebuild();return IDX.cm.get(m)||[];}  /* 그 달의 취소 상계 쌍(실적·합계에서 빠짐, 목록 표시용) */
 /* 목록 정렬: 최신순이되 취소 쌍은 붙여서(취소 바로 아래 원거래) */
@@ -805,6 +806,23 @@ function loDiscounts(m){
     const d=Math.min(v,rem);rem-=d;res.used+=d;res.map.set(txKey(t),d);}
   return res;
 }
+/* 신한 BEST-F: 실적 = 할인 후 금액(명세서 기준). 전월 실적 30만 이상일 때만 할인 적용 → 할인액만큼 실적에서 차감 */
+const SHD=new Map();
+const SH_MART=t=>!/이마트24|이마트에브리데이/.test(t.c)&&(/이마트|홈플러스/.test(t.c)||t.sub==="백화점"||/(롯데|현대|신세계|갤러리아)\s*백화점|아울렛/.test(t.c));
+function shDiscounts(m){
+  const key=m+"|"+today()+"|"+S.set.fuelPrice;if(SHD.has(key))return SHD.get(key);
+  const res={map:new Map(),used:0};SHD.set(key,res);
+  const pm=addMonth(m,-1);
+  if(hasMonth(pm)&&monthStat(pm).sh.ok<300000)return res;
+  let mart=10000,sb=false,skAmt=300000;
+  const L=monthTx(m).filter(t=>t.card==="sh"&&t.a>0).sort((a,b)=>(a.d+a.tm).localeCompare(b.d+b.tm));
+  for(const t of L){let v=0;
+    if(/스타벅스|에스씨케이컴퍼니/i.test(t.c)){if(!sb){v=Math.min(3900,t.a);sb=true;}}
+    else if(SH_MART(t)){v=Math.min(Math.floor(t.a*.05),mart);mart-=v;}
+    else if(TXK.fuel(t)&&/SK/i.test(t.c)&&skAmt>0){const a=Math.min(t.a,skAmt);skAmt-=a;v=Math.round(a/(S.set.fuelPrice||1700)*60);}
+    if(v>0){res.used+=v;res.map.set(txKey(t),v);}}
+  return res;
+}
 /* 취소 딱지: 상계 쌍은 실적 0, 짝 없는 환불은 계산은 그대로(인정 등에서 차감)하고 표시만 '취소' */
 function classify(t){
   if(t.cx)return t.cxr==="취소"?{s:"취소",why:`↔ ${md(t.pt.d)} 결제와 상계 · 실적 0`}:{s:"취소",why:`↔ ${md(t.pt.d)} 취소와 상계 · 실적 0`};
@@ -832,7 +850,7 @@ function monthStat(m){
   const ck_=m+"|"+today();if(MS.has(ck_))return MS.get(ck_);
   const res={};for(const c of DATA.cards)res[c.id]={ok:0,ck:0,no:0,pl:0,plAll:0,use:0,fp:0,fq:0,hal:0,items:[],plItems:[]};
   const L=monthTx(m);
-  for(const t of L){const r=res[t.card];if(!r)continue;const cl=classify(t),b=counts(cl.base||cl.s,t.card);r[b]+=t.a;r.use+=t.a;if(cl.s==="할부")r.hal+=t.a;if(cl.why==="정기결제")r.fp+=t.a;r.items.push(Object.assign({},t,{st:cl.s,why:cl.why,b}));}
+  for(const t of L){const r=res[t.card];if(!r)continue;const cl=classify(t),b=counts(cl.base||cl.s,t.card);r[b]+=t.a;r.use+=t.a;if(cl.s==="할부")r.hal+=t.a;if(cl.why==="정기결제")r.fp+=t.a;let why=cl.why,dsc=0;if(t.card==="sh"&&t.a>0&&b==="ok"){dsc=shDiscounts(m).map.get(txKey(t))||0;if(dsc){r.ok-=dsc;r.no+=dsc;why=(why?why+" · ":"")+"신한 할인 "+won(dsc)+" — 실적에서 차감";}}r.items.push(Object.assign({},t,{st:cl.s,why,b,dsc}));}
   if(m===CUR()){
     for(const rc of S.rec){if(rc.until&&m>rc.until)continue;
       const hit=L.some(t=>t.card===rc.card&&t.c.includes(rc.k));
@@ -2321,7 +2339,7 @@ async function driveRestore(){
     if(!r.files.length)throw new Error("백업 파일이 없어요");
     const buf=await gget(`https://www.googleapis.com/drive/v3/files/${r.files[0].id}?alt=media`,tok,true);
     const j=JSON.parse(new TextDecoder().decode(buf));if(j.kind!=="cardapp-backup")throw new Error("백업 형식 아님");
-    const keep={gcid:S.set.gcid,dfolder:S.set.dfolder};S=Object.assign({tx:[],ov:{},ovm:{},used:{},man:[],rec:[],preset:[],prevOk:{}},j.S);S.set=Object.assign({fuelPrice:1700,mileWon:15,unlock:{}},S.set||{},keep,{bkId:r.files[0].id});save();renderAll();toast("복원 완료 ("+r.files[0].modifiedTime.slice(0,10)+")");
+    const keep={gcid:S.set.gcid,dfolder:S.set.dfolder};S=Object.assign({tx:[],ov:{},ovm:{},used:{},man:[],rec:[],preset:[],prevOk:{}},j.S);S.set=Object.assign({fuelPrice:1700,mileWon:15,unlock:{}},S.set||{},keep,{bkId:r.files[0].id});migrate();save();renderAll();toast("복원 완료 ("+r.files[0].modifiedTime.slice(0,10)+")");
   }catch(err){toast("복원 실패: "+err.message);}
 }
 function renderBackupBox(){return `<div class="box"><h3>드라이브 백업</h3><div class="muted">동기화할 때마다 자동으로 「${esc(S.set.dfolder||"카드관리")}」 폴더에 ${BK_NAME} 저장. 폰을 바꾸면 여기서 복원.</div>
